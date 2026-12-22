@@ -18,6 +18,7 @@ mod changelog;
 mod discord;
 mod engine;
 mod filetype;
+mod grinder;
 mod gui;
 mod instance;
 mod lang;

@@ -186,6 +186,23 @@ pub fn text(png: &[u8]) -> Result<String, String> {
 // shortcut: only what is on the main screen, so a game on another screen is never found; take in every screen if players ask.
 #[cfg(windows)]
 pub fn game() -> Option<(Grey, usize, usize)> {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetSystemMetrics(index: i32) -> i32;
+    }
+    let [x, y, wide, tall] = frame()?;
+    // The part of it that is on the main screen.
+    let (left, top) = (x.max(0), y.max(0));
+    let (right, bottom) = unsafe { ((x + wide).min(GetSystemMetrics(0)), (y + tall).min(GetSystemMetrics(1))) };
+    let (width, height) = (right - left, bottom - top);
+    let bgra = grab(left, top, width, height)?;
+    Some((Grey::of(width as usize, height as usize, &bgra, [2, 1, 0]), left as usize, top as usize))
+}
+
+/// What is on the screen in the rectangle from `left`, `top` that is `width` by `height`, as blue, green, red and
+/// a spare byte for each pixel, row by row from the top. None if it is empty or Windows will not hand it over.
+#[cfg(windows)]
+pub fn grab(left: i32, top: i32, width: i32, height: i32) -> Option<Vec<u8>> {
     #[repr(C)]
     struct Header {
         size: u32,
@@ -197,7 +214,6 @@ pub fn game() -> Option<(Grey, usize, usize)> {
     }
     #[link(name = "user32")]
     unsafe extern "system" {
-        fn GetSystemMetrics(index: i32) -> i32;
         fn GetDC(window: isize) -> isize;
         fn ReleaseDC(window: isize, dc: isize) -> i32;
     }
@@ -212,15 +228,10 @@ pub fn game() -> Option<(Grey, usize, usize)> {
         fn DeleteDC(dc: isize) -> i32;
     }
     const COPY: u32 = 0x00CC_0020;
-    let [x, y, wide, tall] = frame()?;
+    if width <= 0 || height <= 0 {
+        return None;
+    }
     unsafe {
-        // The part of it that is on the main screen.
-        let (left, top) = (x.max(0), y.max(0));
-        let (right, bottom) = ((x + wide).min(GetSystemMetrics(0)), (y + tall).min(GetSystemMetrics(1)));
-        let (width, height) = (right - left, bottom - top);
-        if width <= 0 || height <= 0 {
-            return None;
-        }
         let shown = GetDC(0);
         let (copy, bitmap) = (CreateCompatibleDC(shown), CreateCompatibleBitmap(shown, width, height));
         let before = SelectObject(copy, bitmap);
@@ -233,8 +244,13 @@ pub fn game() -> Option<(Grey, usize, usize)> {
         DeleteObject(bitmap);
         DeleteDC(copy);
         ReleaseDC(0, shown);
-        read.then(|| (Grey::of(width as usize, height as usize, &bgra, [2, 1, 0]), left as usize, top as usize))
+        read.then_some(bgra)
     }
+}
+
+#[cfg(not(windows))]
+pub fn grab(_left: i32, _top: i32, _width: i32, _height: i32) -> Option<Vec<u8>> {
+    None
 }
 
 #[cfg(not(windows))]

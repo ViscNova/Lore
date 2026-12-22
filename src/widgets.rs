@@ -23,7 +23,7 @@ pub const DOCK_EDGE: Color32 = Color32::from_rgb(123, 94, 175);
 pub const WELL: Color32 = Color32::from_gray(0x0a);
 /// Buttons, key caps, and anything else that stands up from its ground.
 pub const RAISED: Color32 = Color32::from_gray(0x1f);
-const RAISED_LIT: Color32 = Color32::from_gray(0x2e);
+pub const RAISED_LIT: Color32 = Color32::from_gray(0x2e);
 pub const LINE: Color32 = Color32::from_rgb(46, 44, 54);
 pub const INK: Color32 = Color32::from_gray(0xf2);
 pub const MUTED: Color32 = Color32::from_gray(0xa3);
@@ -223,7 +223,7 @@ pub fn ease_out(x: f32) -> f32 {
 }
 
 /// How far a widget is into being pointed at and into being pressed, each 0 to 1.
-fn feel(ui: &Ui, response: &Response) -> (f32, f32) {
+pub fn feel(ui: &Ui, response: &Response) -> (f32, f32) {
     if response.clicked() {
         // A click too quick to be seen still shows: the release starts from fully pressed.
         ui.data_mut(|d| d.insert_temp(response.id.with("press"), 1.0_f32));
@@ -279,7 +279,7 @@ pub fn accent_text(ctx: &egui::Context, mut text: Arc<egui::Galley>) -> Arc<egui
 }
 
 /// The outline a widget wears while the keyboard is on it.
-fn ring(ui: &Ui, rect: Rect, radius: f32, response: &Response) {
+pub fn ring(ui: &Ui, rect: Rect, radius: f32, response: &Response) {
     if response.has_focus() {
         ui.painter().rect_stroke(rect.expand(2.0), radius + 2.0, Stroke::new(1.5_f32, INK), StrokeKind::Outside);
     }
@@ -393,6 +393,12 @@ pub enum Icon {
     Pinned,
     /// Three dots: the things done to a macro now and then, behind one button.
     More,
+    /// A crosshair: the Grind page.
+    Target,
+    /// A triangle pointing right: start.
+    Play,
+    /// A square: stop.
+    Stop,
 }
 
 /// Draws an icon about 13 points across, centred on `at`, all in one stroke weight. `drawn` 0 to 1 is how much
@@ -437,6 +443,20 @@ pub fn paint_icon(ui: &Ui, at: Pos2, icon: Icon, ink: Color32, drawn: f32) {
         Icon::Plus => {
             line((-5.0, 0.0), (5.0, 0.0));
             line((0.0, -5.0), (0.0, 5.0));
+        }
+        Icon::Target => {
+            painter.circle_stroke(at, 4.8, stroke);
+            painter.circle_filled(at, 1.3, ink);
+            for (x, y) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                line((x * 3.0, y * 3.0), (x * 7.0, y * 7.0));
+            }
+        }
+        Icon::Play => {
+            let points = vec![at + vec2(-3.5, -5.5), at + vec2(5.5, 0.0), at + vec2(-3.5, 5.5)];
+            painter.add(egui::Shape::convex_polygon(points, ink, Stroke::NONE));
+        }
+        Icon::Stop => {
+            painter.rect_filled(Rect::from_center_size(at, Vec2::splat(9.5)), 2.0, ink);
         }
         Icon::Paste => {
             painter.rect_stroke(Rect::from_center_size(at + vec2(0.0, 0.8), vec2(10.0, 11.5)), 2.0, stroke, StrokeKind::Middle);
@@ -580,6 +600,142 @@ pub fn toggle_at(ui: &Ui, rect: Rect, id: Id, on: &mut bool, label: &str) -> Res
     );
     ui.painter().rect_filled(knob, half, INK.lerp_to_gamma(GROUND, how_on));
     response
+}
+
+/// A list that drops open under a field showing the choice made. The field sinks a touch while it is pressed and
+/// its chevron turns as the list unrolls; the list fades in as it grows to its height, and rolls back up when a
+/// choice is made or anything else is clicked. `picture` gives a choice's picture to draw in front of its name.
+/// Returns the choice picked this frame.
+pub fn dropdown_at(
+    ui: &Ui,
+    rect: Rect,
+    id: Id,
+    chosen: &str,
+    choices: &[&'static str],
+    picture: impl Fn(&str) -> Option<egui::TextureId>,
+) -> Option<&'static str> {
+    const ITEM: f32 = 36.0;
+    const SHOWN: usize = 8;
+    let open_id = id.with("open");
+    let mut open = ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+    let response = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, chosen));
+    if response.clicked() {
+        open = !open;
+        ui.data_mut(|d| d.insert_temp(id.with("press"), 1.0_f32));
+    }
+    // This list moves even when the system asks for less motion: it was asked for, and without it a pick looked
+    // like nothing had happened.
+    let hover = glide(ui.ctx(), id.with("hover"), 0.0, f32::from(response.hovered() || response.has_focus()));
+    let press = glide(ui.ctx(), id.with("press"), 0.0, f32::from(response.is_pointer_button_down_on()));
+    let unrolled = glide(ui.ctx(), id.with("unrolled"), 0.0, f32::from(open));
+    // A flash of the accent across the field when a new choice lands in it.
+    let flash = glide(ui.ctx(), id.with("flash"), 0.0, 0.0);
+    let field = rect.shrink(2.5 * press);
+    ui.painter().rect(field, 10.0, RAISED.lerp_to_gamma(RAISED_LIT, hover.max(0.6 * unrolled)), Stroke::new(1.0_f32, LINE), StrokeKind::Inside);
+    accent_fill(ui.painter(), field, 10.0, (0.12 * hover.max(unrolled)).max(0.55 * flash));
+    ring(ui, field, 10.0, &response);
+    // One choice, drawn with `painter`: the field's, or the list's own above the page.
+    let row = |painter: &egui::Painter, rect: Rect, name: &str, ink: Color32| {
+        let mut left = rect.left() + 12.0;
+        let icon = Rect::from_center_size(pos2(left + 13.0, rect.center().y), Vec2::splat(26.0));
+        match picture(name) {
+            Some(texture) => {
+                let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                painter.image(texture, icon, uv, Color32::WHITE);
+                left = icon.right() + 10.0;
+            }
+            None => {
+                // Random, or a weapon with no picture: its first letter on a disc, so the names still line up.
+                painter.circle_filled(icon.center(), 11.0, LINE);
+                let letter = name.chars().next().map(String::from).unwrap_or_default();
+                painter.text(
+                    icon.center(),
+                    Align2::CENTER_CENTER,
+                    if name == "Random" { "?".into() } else { letter },
+                    FontId::proportional(12.0),
+                    INK,
+                );
+                left = icon.right() + 10.0;
+            }
+        }
+        let words = painter.with_clip_rect(rect.with_min_x(left).with_max_x(rect.right() - 30.0).intersect(painter.clip_rect()));
+        words.text(pos2(left, rect.center().y), Align2::LEFT_CENTER, name, FontId::proportional(14.5), ink);
+    };
+    row(ui.painter(), field, chosen, INK);
+    // The chevron turns from pointing down to pointing up as the list opens.
+    let tip = pos2(field.right() - 18.0, field.center().y);
+    let turn = std::f32::consts::PI * unrolled;
+    let arm = |x: f32, y: f32| tip + Vec2::new(x * turn.cos() - y * turn.sin(), x * turn.sin() + y * turn.cos());
+    let stroke = Stroke::new(1.6_f32, MUTED.lerp_to_gamma(INK, hover.max(unrolled)));
+    ui.painter().add(egui::Shape::line(vec![arm(-4.5, -2.2), arm(0.0, 2.3), arm(4.5, -2.2)], stroke));
+
+    let mut picked = None;
+    if unrolled > 0.0 {
+        // Under the field when the list fits there, else over it, wherever there is more room.
+        let screen = ui.ctx().screen_rect();
+        let (below, above) = (screen.bottom() - rect.bottom() - 16.0, rect.top() - screen.top() - 16.0);
+        let full = ITEM * choices.len().min(SHOWN) as f32 + 12.0;
+        let up = below < full && above > below;
+        let full = full.min(if up { above } else { below }).max(ITEM * 2.0 + 12.0);
+        let height = full * ease_out(unrolled);
+        // It drops a little way as it opens, and lifts back as it closes.
+        let drift = 10.0 * (1.0 - unrolled);
+        let (at, pivot) = if up {
+            (rect.left_top() - vec2(0.0, 6.0 - drift), Align2::LEFT_BOTTOM)
+        } else {
+            (rect.left_bottom() + vec2(0.0, 6.0 - drift), Align2::LEFT_TOP)
+        };
+        let area =
+            egui::Area::new(id.with("list")).order(egui::Order::Foreground).fixed_pos(at).pivot(pivot).constrain(false).interactable(open).show(
+                ui.ctx(),
+                |ui| {
+                    ui.set_opacity(unrolled.min(1.0));
+                    let frame = egui::Frame::new()
+                        .fill(CHROME)
+                        .stroke(Stroke::new(1.0_f32, LINE))
+                        .corner_radius(12)
+                        .inner_margin(egui::Margin::same(6))
+                        .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(140) });
+                    frame.show(ui, |ui| {
+                        ui.set_width(rect.width() - 12.0);
+                        let inside = (height - 12.0).max(0.0);
+                        let list = egui::ScrollArea::vertical().id_salt(id.with("scroll")).min_scrolled_height(inside).max_height(inside);
+                        list.show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            for (n, choice) in choices.iter().enumerate() {
+                                let (item, _) = ui.allocate_exact_size(vec2(ui.available_width(), ITEM), Sense::hover());
+                                let one = ui.interact(item, id.with(("choice", n)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                                one.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, *choice == chosen, *choice));
+                                let lit = glide(ui.ctx(), one.id.with("hover"), 0.0, f32::from(one.hovered()));
+                                if *choice == chosen {
+                                    accent_fill(ui.painter(), item, 8.0, 0.22);
+                                }
+                                ui.painter().rect_filled(item, 8.0, RAISED_LIT.gamma_multiply(lit));
+                                row(ui.painter(), item, choice, if *choice == chosen || lit > 0.5 { INK } else { MUTED.lerp_to_gamma(INK, 0.6) });
+                                if *choice == chosen {
+                                    paint_icon(ui, pos2(item.right() - 16.0, item.center().y), Icon::Check, INK, 1.0);
+                                }
+                                if one.clicked() {
+                                    picked = Some(*choice);
+                                }
+                            }
+                        });
+                    });
+                },
+            );
+        // Anything clicked outside the field and the list rolls it back up.
+        let outside = ui.input(|i| i.pointer.any_click()) && !response.hovered() && !area.response.hovered();
+        if picked.is_some() || (open && outside && !response.clicked()) {
+            open = false;
+        }
+        if picked.is_some_and(|choice| choice != chosen) {
+            ui.data_mut(|d| d.insert_temp(id.with("flash"), 1.0_f32));
+            ui.ctx().request_repaint();
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(open_id, open));
+    picked
 }
 
 const KEY_TEXT: f32 = 13.0;

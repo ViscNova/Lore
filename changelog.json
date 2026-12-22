@@ -14,7 +14,8 @@
         "The keyboard and mouse under your macros zoom in on what you point at, and the mouse turns to show its side buttons.",
         "Discovery cards lift as you point at them, and a verified author's card glows violet.",
         "Lore says when a newer version is out, can show an announcement, and can have macro playback paused from its API if something goes wrong.",
-        "Lore's API is versioned: this version talks to it under /v1."
+        "Lore's API is versioned: this version talks to it under /v1.",
+        "A Grind page for AFK playtime farming in Rivals: it picks your loadout from the weapon menu (or its Random tile) and keeps you busy with Warper grind, Utility grind and Quick respawn. It can pick again each round (48 seconds after the round clock runs out), track your contract progress and estimate the games and time left, rejoin a new server every hour, and leave a server that shows the grey or memory-loss screen. Start and stop it from anywhere with your own keys; F8 always stops it."
       ]
     },
     {

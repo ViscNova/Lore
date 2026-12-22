@@ -5,12 +5,14 @@
 //! the engine the new list. The parts the pages are drawn with live in `widgets`.
 
 mod about;
+mod grind;
 mod mouse;
 
 use crate::api::{self, Failed, Login};
 use crate::changelog::{self, CURRENT as VERSION};
 use crate::discord::Discord;
 use crate::engine::{Capture, Engine, Event, Recording};
+use crate::grinder::{self, Grinder, KeyRole};
 use crate::instance::{self, Claim};
 use crate::lang::{self, tr};
 use crate::liquid;
@@ -124,6 +126,8 @@ struct Saved {
     /// The language picked in Settings, as its code. Empty until one is picked: then Lore is in the system's.
     language: String,
     appearance: Appearance,
+    /// What the Grind page is set to.
+    grind: grinder::Setup,
 }
 
 impl Default for Saved {
@@ -142,6 +146,7 @@ impl Default for Saved {
             keyboard: true,
             language: String::new(),
             appearance: Appearance::default(),
+            grind: grinder::Setup::default(),
         }
     }
 }
@@ -159,12 +164,13 @@ enum Page {
     Library,
     Maker,
     Market,
+    Grind,
     Settings,
     About,
 }
 
 impl Page {
-    const COUNT: usize = 5;
+    const COUNT: usize = 6;
 
     fn index(self) -> usize {
         Self::tabs().iter().position(|&(page, _, _)| page == self).unwrap()
@@ -175,6 +181,7 @@ impl Page {
             (Self::Library, Icon::Rows, tr!("Your macros")),
             (Self::Market, Icon::Grid, tr!("Discovery")),
             (Self::Maker, Icon::Plus, tr!("Make a macro")),
+            (Self::Grind, Icon::Target, tr!("Grind")),
             (Self::Settings, Icon::Sliders, tr!("Settings")),
             (Self::About, Icon::Info, tr!("About")),
         ]
@@ -184,7 +191,7 @@ impl Page {
         match self {
             Self::Maker => Some(tr!("Loading the macro maker")),
             Self::Market => Some(tr!("Loading Discovery")),
-            Self::Library | Self::Settings | Self::About => None,
+            Self::Library | Self::Grind | Self::Settings | Self::About => None,
         }
     }
 }
@@ -281,6 +288,12 @@ struct App {
     /// Where each step in the maker is drawn, from the left of their row: a step travels to its place from here.
     step_at: Vec<f32>,
     pointing: Option<Pointing>,
+    /// The grind run from the Grind page, which goes on whatever page is open.
+    grinder: Grinder,
+    /// The weapon grid being calibrated on the Grind page.
+    calibrating: Option<grind::Calibrating>,
+    /// The category open in the Grind page's list of owned weapons, while it is open.
+    weapons: Option<grinder::Category>,
 }
 
 /// A point being taken in the maker.
@@ -405,6 +418,8 @@ enum Target {
     Draft,
     /// The on/off key of the macro in the maker.
     Switch,
+    /// One of the Grind page's keys.
+    Grind(KeyRole),
 }
 
 impl App {
@@ -456,6 +471,7 @@ impl App {
             Some("settings") => Page::Settings,
             Some("maker" | "edit") => Page::Maker,
             Some("about" | "news") => Page::About,
+            Some("grind") => Page::Grind,
             _ => Page::Library,
         };
         // A picture of Discovery loading is taken without the intro over it.
@@ -489,11 +505,15 @@ impl App {
         let changelog = changelog::bundled();
         let seen_news = saved.seen_news.get_or_insert_with(|| saved.seen.clone());
         let news = changelog::since(seen_news, &changelog);
+        let grinder = Grinder::new(saved.grind.clone());
         let mut app = App {
             sent: Default::default(),
             saved,
             directory,
             engine: Engine::start(),
+            grinder,
+            calibrating: None,
+            weapons: None,
             discord: Discord::start(),
             page,
             drift: MonogramDrift::default(),
@@ -963,6 +983,10 @@ impl App {
                     Target::Row(i) => self.set_key(ctx, i, input),
                     Target::Draft => self.draft().trigger = input.name().into(),
                     Target::Switch => self.draft().switch = input.name().into(),
+                    Target::Grind(role) => match self.saved.grind.set_key(role, input) {
+                        Ok(()) => self.say(ctx, format!("{} key set to {}.", role.name(), input.name()), false),
+                        Err(why) => self.say(ctx, why, true),
+                    },
                 }
             }
         }
@@ -2768,6 +2792,7 @@ impl App {
             Some(Target::Row(i)) => self.saved.macros.get(i).map(|m| tr!("Press the key or mouse button for {name}.", name = m.name)),
             Some(Target::Draft) => Some(tr!("Press the key or mouse button for the new macro.").to_owned()),
             Some(Target::Switch) => Some(tr!("Press the key or mouse button for switching the macro on and off.").to_owned()),
+            Some(Target::Grind(role)) => Some(format!("Press the key or mouse button for the grind's {} key.", role.name().to_lowercase())),
             None => None,
         };
         let waiting = waiting.map(|which| (format!("{which} {}", tr!("For left or right click, hold it down. Esc cancels.")), false, 1.0));
@@ -2853,6 +2878,8 @@ impl eframe::App for App {
             return;
         }
         self.take_capture(ctx);
+        // The grind's start and stop keys are left alone while a key is being picked, or for a picture.
+        self.grinder.pause_keys(self.binding.is_some() || self.shot.is_some());
         self.take_replies(ctx);
         match self.engine.recording(false) {
             Recording::On(count) => self.recorded = Some(count),
@@ -2949,6 +2976,7 @@ impl eframe::App for App {
                         Page::Maker => self.maker(ui),
                         Page::Library => self.library(ui, status.macros_disabled),
                         Page::Market => self.market(ui),
+                        Page::Grind => self.grind(ui),
                         Page::Settings => self.settings(ui),
                         Page::About => self.about(ui),
                     }
